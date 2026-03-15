@@ -43,6 +43,7 @@ class Simple_WP_Backup_Restore {
 		// AJAX handlers
 		add_action( 'wp_ajax_swbr_create_backup', array( $this, 'ajax_create_backup' ) );
 		add_action( 'wp_ajax_swbr_restore_backup', array( $this, 'ajax_restore_backup' ) );
+		add_action( 'wp_ajax_swbr_restore_step', array( $this, 'ajax_restore_step' ) );
 		add_action( 'wp_ajax_swbr_delete_backup', array( $this, 'ajax_delete_backup' ) );
 		add_action( 'wp_ajax_swbr_download_backup', array( $this, 'ajax_download_backup' ) );
 		add_action( 'wp_ajax_swbr_upload_backup', array( $this, 'ajax_upload_backup' ) );
@@ -289,8 +290,16 @@ class Simple_WP_Backup_Restore {
 							btn.prop('disabled', false);
 						}
 					},
-					error: function() {
-						status.html('<span style="color: red;">Error creating backup</span>');
+					error: function(xhr, status, error) {
+						var errorMsg = 'Unknown error';
+						if (xhr.responseJSON && xhr.responseJSON.data) {
+							errorMsg = xhr.responseJSON.data;
+						} else if (xhr.responseText) {
+							errorMsg = 'Server error: ' + xhr.status;
+						} else if (error) {
+							errorMsg = error;
+						}
+						status.html('<span style="color: red;">Error: ' + errorMsg + '</span>');
 						btn.prop('disabled', false);
 					}
 				});
@@ -325,7 +334,7 @@ class Simple_WP_Backup_Restore {
 				});
 			});
 
-			// Restore backup
+			// Restore backup with progress
 			$(document).on('click', '.swbr-restore-backup', function() {
 				if ( ! confirm('Are you sure you want to restore this backup? This will overwrite your current site!' ) ) {
 					return;
@@ -334,28 +343,110 @@ class Simple_WP_Backup_Restore {
 				var btn = $(this);
 				var backup = btn.data('backup');
 
-				btn.prop('disabled', true);
-				btn.text('Restoring...');
+				// Show progress modal
+				var progressModal = $('<div id="swbr-restore-progress" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 999999; display: flex; align-items: center; justify-content: center;">' +
+					'<div style="background: #fff; padding: 30px; border-radius: 4px; max-width: 500px; width: 90%;">' +
+					'<h2 style="margin-top: 0;">Restoring Backup</h2>' +
+					'<p id="swbr-restore-status">Initializing restore process...</p>' +
+					'<div style="background: #f0f0f0; border-radius: 3px; overflow: hidden; margin: 20px 0;">' +
+					'<div id="swbr-restore-progress-bar" style="background: #0073aa; height: 30px; width: 0%; transition: width 0.3s; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: bold;">0%</div>' +
+					'</div>' +
+					'<ul id="swbr-restore-steps" style="list-style: none; padding: 0; margin: 0;">' +
+					'<li style="padding: 5px 0;">✓ Validating backup file</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Extracting files</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring database</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring files</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Activating plugins</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Switching theme</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Clearing caches</li>' +
+					'<li style="padding: 5px 0; opacity: 0.5;">○ Finalizing restore</li>' +
+					'</ul>' +
+					'</div>' +
+					'</div>');
 
-				$.ajax({
-					url: ajaxurl,
-					type: 'POST',
-					data: {
-						action: 'swbr_restore_backup',
-						nonce: '<?php echo wp_create_nonce( 'swbr_backup_nonce' ); ?>',
-						backup: backup
-					},
-					success: function(response) {
-						if ( response.success ) {
-							alert('Backup restored successfully! Reloading...');
-							location.reload();
-						} else {
-							alert('Error: ' + response.data);
-							btn.prop('disabled', false);
-							btn.text('Restore');
-						}
+				$('body').append(progressModal);
+
+				// Restore steps
+				var steps = [
+					'validate',
+					'extract',
+					'database',
+					'files',
+					'plugins',
+					'theme',
+					'cache',
+					'finalize'
+				];
+
+				var currentStep = 0;
+
+				function executeRestoreStep() {
+					if (currentStep >= steps.length) {
+						// All steps complete
+						setTimeout(function() {
+							progressModal.fadeOut(function() {
+								$(this).remove();
+								alert('Backup restored successfully! Reloading...');
+								location.reload();
+							});
+						}, 1000);
+						return;
 					}
-				});
+
+					var step = steps[currentStep];
+
+					$.ajax({
+						url: ajaxurl,
+						type: 'POST',
+						data: {
+							action: 'swbr_restore_step',
+							nonce: '<?php echo wp_create_nonce( 'swbr_backup_nonce' ); ?>',
+							backup: backup,
+							step: step
+						},
+						success: function(response) {
+							if (response.success) {
+								// Update progress
+								var progress = Math.round(((currentStep + 1) / steps.length) * 100);
+								$('#swbr-restore-progress-bar').css('width', progress + '%').text(progress + '%');
+
+								// Update status
+								$('#swbr-restore-status').text(response.data.message || 'Processing...');
+
+								// Update step indicator
+								$('#swbr-restore-steps li').eq(currentStep).css('opacity', '1').text('✓ ' + $('#swbr-restore-steps li').eq(currentStep).text().substring(2));
+
+								currentStep++;
+								executeRestoreStep();
+							} else {
+								progressModal.fadeOut(function() {
+									$(this).remove();
+									alert('Error: ' + response.data);
+								});
+							}
+						},
+						error: function(xhr, status, error) {
+							var errorMsg = 'Unknown error';
+							if (xhr.responseJSON && xhr.responseJSON.data) {
+								errorMsg = xhr.responseJSON.data;
+							} else if (xhr.responseText) {
+								errorMsg = 'Server error: ' + xhr.status;
+							}
+
+							progressModal.fadeOut(function() {
+								$(this).remove();
+								alert('Restore failed: ' + errorMsg);
+								// Reload page to reset state
+								setTimeout(function() {
+									location.reload();
+								}, 100);
+							});
+						}
+					});
+				}
+
+				// Start restore process
+				executeRestoreStep();
 			});
 
 			// Download backup
@@ -604,11 +695,32 @@ class Simple_WP_Backup_Restore {
 	 */
 	private function get_backups() {
 		$backups = array();
+
+		// Check if backup directory exists
+		if ( ! is_dir( $this->backup_dir ) ) {
+			error_log( 'SWBR: Backup directory does not exist: ' . $this->backup_dir );
+			return $backups;
+		}
+
 		$files = glob( $this->backup_dir . '*.zip' );
+
+		error_log( 'SWBR: Backup dir: ' . $this->backup_dir );
+		error_log( 'SWBR: Files found: ' . count( $files ) );
 
 		foreach ( $files as $file ) {
 			$filename = basename( $file );
-			$name = str_replace( array( '.zip', 'backup-' ), '', $filename );
+
+			// Generate readable name from filename
+			// New format: rb-panze-local-20260315-143022.zip
+			// Old format: backup-2026-03-14-22-41-54.zip
+			if ( strpos( $filename, 'rb-' ) === 0 ) {
+				// New format: rb-[domain]-[date]-[time].zip
+				$name = str_replace( '.zip', '', $filename );
+			} else {
+				// Old format: backup-[datetime].zip
+				$name = str_replace( array( '.zip', 'backup-' ), '', $filename );
+			}
+
 			$time = filemtime( $file );
 
 			$backups[] = array(
@@ -640,12 +752,17 @@ class Simple_WP_Backup_Restore {
 
 		$options = isset( $_POST['options'] ) ? $_POST['options'] : array();
 
+		error_log( 'SWBR: Starting backup creation with options: ' . json_encode( $options ) );
+
 		$result = $this->create_backup( $options );
 
 		if ( is_wp_error( $result ) ) {
-			wp_send_json_error( $result->get_error_message() );
+			$error = $result->get_error_message();
+			error_log( 'SWBR: Backup creation failed: ' . $error );
+			wp_send_json_error( $error );
 		}
 
+		error_log( 'SWBR: Backup created successfully: ' . json_encode( $result ) );
 		wp_send_json_success( $result );
 	}
 
@@ -659,6 +776,8 @@ class Simple_WP_Backup_Restore {
 		$filename = $name . '.zip';
 		$filepath = $this->backup_dir . $filename;
 
+		error_log( 'SWBR: Creating backup: ' . $filepath );
+
 		// Increase execution time
 		set_time_limit( 300 );
 
@@ -666,13 +785,17 @@ class Simple_WP_Backup_Restore {
 		$temp_dir = $this->backup_dir . 'temp-' . $name . '/';
 		wp_mkdir_p( $temp_dir );
 
+		error_log( 'SWBR: Temp dir created: ' . $temp_dir );
+
 		// Backup database
 		if ( isset( $options['database'] ) && $options['database'] ) {
 			$result = $this->backup_database( $temp_dir );
 			if ( is_wp_error( $result ) ) {
 				$this->cleanup_temp_dir( $temp_dir );
+				error_log( 'SWBR: Database backup failed: ' . $result->get_error_message() );
 				return $result;
 			}
+			error_log( 'SWBR: Database backup completed' );
 		}
 
 		// Backup plugins
@@ -680,6 +803,7 @@ class Simple_WP_Backup_Restore {
 			$result = $this->backup_directory( WP_PLUGIN_DIR, $temp_dir . 'plugins/' );
 			if ( is_wp_error( $result ) ) {
 				$this->cleanup_temp_dir( $temp_dir );
+				error_log( 'SWBR: Plugins backup failed: ' . $result->get_error_message() );
 				return $result;
 			}
 		}
@@ -689,6 +813,7 @@ class Simple_WP_Backup_Restore {
 			$result = $this->backup_directory( get_theme_root(), $temp_dir . 'themes/' );
 			if ( is_wp_error( $result ) ) {
 				$this->cleanup_temp_dir( $temp_dir );
+				error_log( 'SWBR: Themes backup failed: ' . $result->get_error_message() );
 				return $result;
 			}
 		}
@@ -699,6 +824,7 @@ class Simple_WP_Backup_Restore {
 			$result = $this->backup_directory( $upload_dir['basedir'], $temp_dir . 'uploads/' );
 			if ( is_wp_error( $result ) ) {
 				$this->cleanup_temp_dir( $temp_dir );
+				error_log( 'SWBR: Uploads backup failed: ' . $result->get_error_message() );
 				return $result;
 			}
 		}
@@ -711,10 +837,16 @@ class Simple_WP_Backup_Restore {
 			'home_url' => get_home_url(),
 			'wp_version' => get_bloginfo( 'version' ),
 			'db_prefix' => $wpdb->prefix,
-			'options' => $options
+			'options' => $options,
+			'active_plugins' => get_option( 'active_plugins', array() ),
+			'active_theme' => array(
+				'template' => get_option( 'template' ),
+				'stylesheet' => get_option( 'stylesheet' ),
+			),
 		);
 
 		file_put_contents( $temp_dir . 'package.json', wp_json_encode( $package_data, JSON_PRETTY_PRINT ) );
+		error_log( 'SWBR: package.json created' );
 
 		// Create ZIP archive
 		if ( ! class_exists( 'ZipArchive' ) ) {
@@ -725,11 +857,14 @@ class Simple_WP_Backup_Restore {
 		$zip = new ZipArchive();
 		if ( $zip->open( $filepath, ZipArchive::CREATE | ZipArchive::OVERWRITE ) !== true ) {
 			$this->cleanup_temp_dir( $temp_dir );
+			error_log( 'SWBR: Could not create ZIP archive' );
 			return new WP_Error( 'zip_error', 'Could not create ZIP archive' );
 		}
 
 		$this->add_directory_to_zip( $temp_dir, $temp_dir, $zip );
 		$zip->close();
+
+		error_log( 'SWBR: ZIP archive created: ' . $filepath . ' (size: ' . filesize( $filepath ) . ' bytes)' );
 
 		// Cleanup
 		$this->cleanup_temp_dir( $temp_dir );
@@ -941,6 +1076,44 @@ class Simple_WP_Backup_Restore {
 	}
 
 	/**
+	 * AJAX: Restore step (for progress indication)
+	 */
+	public function ajax_restore_step() {
+		check_ajax_referer( 'swbr_backup_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( 'Permission denied' );
+		}
+
+		$backup = isset( $_POST['backup'] ) ? sanitize_file_name( $_POST['backup'] ) : '';
+		$step = isset( $_POST['step'] ) ? sanitize_text_field( $_POST['step'] ) : '';
+
+		if ( empty( $backup ) ) {
+			wp_send_json_error( 'Invalid backup file' );
+		}
+
+		// Enable error logging for debugging
+		error_reporting( E_ALL );
+		ini_set( 'display_errors', 0 );
+
+		// Increase execution time for each step
+		set_time_limit( 300 );
+		ini_set( 'memory_limit', '512M' );
+
+		try {
+			$result = $this->process_restore_step( $backup, $step );
+
+			if ( is_wp_error( $result ) ) {
+				wp_send_json_error( $result->get_error_message() );
+			}
+
+			wp_send_json_success( $result );
+		} catch ( Exception $e ) {
+			wp_send_json_error( 'Step failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
 	 * Restore backup
 	 */
 	private function restore_backup( $backup_filename ) {
@@ -1007,10 +1180,401 @@ class Simple_WP_Backup_Restore {
 		// Cleanup
 		$this->cleanup_temp_dir( $temp_dir );
 
+		// Activate plugins and theme after restore
+		$this->activate_plugins_and_theme( $package_data );
+
 		// Flush cache
 		wp_cache_flush();
 
 		return array( 'success' => true );
+	}
+
+	/**
+	 * Process individual restore step (for progress indication)
+	 */
+	private function process_restore_step( $backup, $step ) {
+		// Use transient to store restore state between steps
+		$restore_state = get_transient( 'swbr_restore_state_' . $backup );
+
+		if ( ! $restore_state ) {
+			// Initialize restore state
+			$restore_state = array(
+				'backup' => $backup,
+				'temp_dir' => '',
+				'package_data' => array(),
+				'step' => $step
+			);
+		}
+
+		$filepath = $this->backup_dir . $backup;
+
+		switch ( $step ) {
+			case 'validate':
+				// Validate backup file
+				if ( ! file_exists( $filepath ) ) {
+					return new WP_Error( 'not_found', 'Backup file not found: ' . $filepath );
+				}
+
+				// Initialize temp directory
+				$temp_dir = $this->backup_dir . 'temp-restore-' . time() . '/';
+				if ( ! wp_mkdir_p( $temp_dir ) ) {
+					return new WP_Error( 'mkdir_error', 'Could not create temporary directory' );
+				}
+
+				$restore_state['temp_dir'] = $temp_dir;
+				set_transient( 'swbr_restore_state_' . $backup, $restore_state, HOUR_IN_SECONDS );
+
+				return array( 'message' => 'Backup file validated' );
+
+			case 'extract':
+				// Extract ZIP archive
+				if ( empty( $restore_state['temp_dir'] ) ) {
+					return new WP_Error( 'invalid_state', 'Invalid restore state: no temp_dir' );
+				}
+
+				$temp_dir = $restore_state['temp_dir'];
+
+				if ( ! class_exists( 'ZipArchive' ) ) {
+					$this->cleanup_temp_dir( $temp_dir );
+					delete_transient( 'swbr_restore_state_' . $backup );
+					return new WP_Error( 'no_zip', 'ZipArchive class not available' );
+				}
+
+				$zip = new ZipArchive();
+				$zip_open = $zip->open( $filepath );
+
+				if ( $zip_open !== true ) {
+					$this->cleanup_temp_dir( $temp_dir );
+					delete_transient( 'swbr_restore_state_' . $backup );
+					return new WP_Error( 'zip_error', 'Could not open ZIP archive (error code: ' . $zip_open . ')' );
+				}
+
+				$zip->extractTo( $temp_dir );
+				$zip->close();
+
+				// Read package.json
+				$package_file = $temp_dir . 'package.json';
+				if ( ! file_exists( $package_file ) ) {
+					$this->cleanup_temp_dir( $temp_dir );
+					delete_transient( 'swbr_restore_state_' . $backup );
+					return new WP_Error( 'invalid_package', 'Invalid backup package: package.json not found' );
+				}
+
+				$package_data = json_decode( file_get_contents( $package_file ), true );
+				if ( ! $package_data ) {
+					$this->cleanup_temp_dir( $temp_dir );
+					delete_transient( 'swbr_restore_state_' . $backup );
+					return new WP_Error( 'json_error', 'Invalid package.json format' );
+				}
+
+				$restore_state['package_data'] = $package_data;
+				set_transient( 'swbr_restore_state_' . $backup, $restore_state, HOUR_IN_SECONDS );
+
+				return array( 'message' => 'Files extracted successfully' );
+
+			case 'database':
+				// Restore database
+				if ( empty( $restore_state['temp_dir'] ) || empty( $restore_state['package_data'] ) ) {
+					return new WP_Error( 'invalid_state', 'Invalid restore state: missing temp_dir or package_data' );
+				}
+
+				$temp_dir = $restore_state['temp_dir'];
+				$package_data = $restore_state['package_data'];
+
+				$db_file = $temp_dir . 'database.sql';
+				if ( file_exists( $db_file ) ) {
+					$result = $this->restore_database( $db_file, $package_data );
+					if ( is_wp_error( $result ) ) {
+						$this->cleanup_temp_dir( $temp_dir );
+						delete_transient( 'swbr_restore_state_' . $backup );
+						return $result;
+					}
+				}
+
+				return array( 'message' => 'Database restored successfully' );
+
+			case 'files':
+				// Restore files (plugins, themes, uploads)
+				if ( empty( $restore_state['temp_dir'] ) ) {
+					return new WP_Error( 'invalid_state', 'Invalid restore state: no temp_dir' );
+				}
+
+				$temp_dir = $restore_state['temp_dir'];
+
+				// Restore plugins
+				if ( file_exists( $temp_dir . 'plugins/' ) ) {
+					$this->restore_directory( $temp_dir . 'plugins/', WP_PLUGIN_DIR );
+				}
+
+				// Restore themes
+				if ( file_exists( $temp_dir . 'themes/' ) ) {
+					$this->restore_directory( $temp_dir . 'themes/', get_theme_root() );
+				}
+
+				// Restore uploads
+				if ( file_exists( $temp_dir . 'uploads/' ) ) {
+					$upload_dir = wp_upload_dir();
+					$this->restore_directory( $temp_dir . 'uploads/', $upload_dir['basedir'] );
+				}
+
+				return array( 'message' => 'Files restored successfully' );
+
+			case 'plugins':
+				// Activate plugins
+				if ( empty( $restore_state['package_data'] ) ) {
+					return new WP_Error( 'invalid_state', 'Invalid restore state: no package_data' );
+				}
+
+				// Clear plugin cache first to ensure WordPress rescans plugins
+				wp_cache_delete( 'plugins', 'plugins' );
+
+				// Force WordPress to reload plugin list
+				if ( function_exists( 'wp_get_plugins' ) ) {
+					wp_get_plugins();
+				}
+
+				$this->activate_plugins( $restore_state['package_data'] );
+
+				return array( 'message' => 'Plugins activated successfully' );
+
+			case 'theme':
+				// Switch theme
+				if ( empty( $restore_state['package_data'] ) ) {
+					return new WP_Error( 'invalid_state', 'Invalid restore state: no package_data' );
+				}
+
+				$this->activate_theme( $restore_state['package_data'] );
+
+				return array( 'message' => 'Theme activated successfully' );
+
+			case 'cache':
+				// Clear all caches
+				$this->clear_all_caches();
+
+				return array( 'message' => 'Caches cleared successfully' );
+
+			case 'finalize':
+				// Finalize restore
+				if ( ! empty( $restore_state['temp_dir'] ) ) {
+					$this->cleanup_temp_dir( $restore_state['temp_dir'] );
+				}
+
+				// Clean up transient
+				delete_transient( 'swbr_restore_state_' . $backup );
+
+				// Ensure site URLs are correct
+				update_option( 'siteurl', get_site_url() );
+				update_option( 'home', get_home_url() );
+
+				// Final plugin activation verification
+				if ( ! empty( $restore_state['package_data']['active_plugins'] ) ) {
+					$required_plugins = $restore_state['package_data']['active_plugins'];
+					$current_plugins = get_option( 'active_plugins', array() );
+
+					// Add any missing plugins
+					foreach ( $required_plugins as $plugin ) {
+						if ( ! in_array( $plugin, $current_plugins ) ) {
+							$plugin_path = WP_PLUGIN_DIR . '/' . $plugin;
+							if ( file_exists( $plugin_path ) ) {
+								$current_plugins[] = $plugin;
+							}
+						}
+					}
+
+					update_option( 'active_plugins', array_unique( $current_plugins ) );
+				}
+
+				// Final cache flush
+				wp_cache_flush();
+				wp_cache_delete( 'plugins', 'plugins' );
+				wp_cache_delete( 'themes' );
+
+				return array( 'message' => 'Restore completed successfully' );
+
+			default:
+				return new WP_Error( 'invalid_step', 'Invalid restore step: ' . $step );
+		}
+	}
+
+	/**
+	 * Activate plugins from package data
+	 */
+	private function activate_plugins( $package_data ) {
+		// Use package data as the source of truth for active plugins
+		$active_plugins = array();
+
+		if ( isset( $package_data['active_plugins'] ) && ! empty( $package_data['active_plugins'] ) ) {
+			$active_plugins = $package_data['active_plugins'];
+		}
+
+		// If package data is empty, try database
+		if ( empty( $active_plugins ) ) {
+			$active_plugins = get_option( 'active_plugins', array() );
+		}
+
+		if ( ! empty( $active_plugins ) ) {
+			// Validate plugins exist before activating
+			$valid_plugins = array();
+			foreach ( $active_plugins as $plugin ) {
+				// Normalize plugin path
+				$plugin = trim( $plugin );
+				$plugin_path = WP_PLUGIN_DIR . '/' . $plugin;
+
+				if ( file_exists( $plugin_path ) ) {
+					$valid_plugins[] = $plugin;
+				} else {
+					// Log missing plugin for debugging
+					error_log( 'SWBR: Plugin file not found: ' . $plugin_path );
+				}
+			}
+
+			// Update active plugins option with valid plugins only
+			if ( ! empty( $valid_plugins ) ) {
+				update_option( 'active_plugins', $valid_plugins );
+
+				// Force WordPress to recognize the plugins
+				wp_cache_delete( 'plugins', 'plugins' );
+
+				// Trigger plugin activation hooks
+				foreach ( $valid_plugins as $plugin ) {
+					if ( ! in_array( $plugin, (array) get_option( 'active_plugins', array() ) ) ) {
+						// Plugin wasn't activated, try to activate it
+						$active = get_option( 'active_plugins', array() );
+						$active[] = $plugin;
+						update_option( 'active_plugins', array_unique( $active ) );
+					}
+				}
+
+				// Log activated plugins
+				error_log( 'SWBR: Activated plugins: ' . implode( ', ', $valid_plugins ) );
+			} else {
+				error_log( 'SWBR: No valid plugins to activate. Original list: ' . implode( ', ', $active_plugins ) );
+			}
+		}
+
+		// Deactivate conflicting plugins
+		$this->deactivate_conflicting_plugins();
+	}
+
+	/**
+	 * Activate theme from package data
+	 */
+	private function activate_theme( $package_data ) {
+		// Get active theme from database first
+		$template = get_option( 'template' );
+		$stylesheet = get_option( 'stylesheet' );
+
+		// If no theme in database, use package data as fallback
+		if ( ( ! $template || ! $stylesheet ) && isset( $package_data['active_theme'] ) ) {
+			$template = isset( $package_data['active_theme']['template'] ) ? $package_data['active_theme']['template'] : '';
+			$stylesheet = isset( $package_data['active_theme']['stylesheet'] ) ? $package_data['active_theme']['stylesheet'] : '';
+		}
+
+		if ( $template && $stylesheet ) {
+			// Check if theme exists
+			$theme_path = get_theme_root() . '/' . $template;
+
+			if ( file_exists( $theme_path ) ) {
+				// Switch to the theme
+				switch_theme( $template, $stylesheet );
+			}
+		}
+
+		// Force rewrite rules flush
+		flush_rewrite_rules();
+	}
+
+	/**
+	 * Activate plugins and theme after restore (for non-progress restore)
+	 */
+	private function activate_plugins_and_theme( $package_data = array() ) {
+		// Activate plugins
+		$this->activate_plugins( $package_data );
+
+		// Activate theme
+		$this->activate_theme( $package_data );
+
+		// Clear caches
+		$this->clear_all_caches();
+	}
+
+	/**
+	 * Deactivate plugins that might conflict after restore
+	 */
+	private function deactivate_conflicting_plugins() {
+		// Get all active plugins
+		$active_plugins = get_option( 'active_plugins', array() );
+
+		// Plugins to deactivate if not HTTPS
+		if ( ! is_ssl() ) {
+			$ssl_plugins = array(
+				'really-simple-ssl/really-simple-ssl.php',
+				'wordpress-https/wordpress-https.php',
+			);
+
+			foreach ( $ssl_plugins as $ssl_plugin ) {
+				$active_plugins = array_diff( $active_plugins, array( $ssl_plugin ) );
+			}
+		}
+
+		// Deactivate other migration plugins
+		$migration_plugins = array(
+			'all-in-one-wp-migration/all-in-one-wp-migration.php',
+			'duplicator/duplicator.php',
+			'backup/backup.php',
+		);
+
+		foreach ( $migration_plugins as $migration_plugin ) {
+			$active_plugins = array_diff( $active_plugins, array( $migration_plugin ) );
+		}
+
+		// Update active plugins
+		update_option( 'active_plugins', array_values( $active_plugins ) );
+	}
+
+	/**
+	 * Clear all WordPress and plugin caches
+	 */
+	private function clear_all_caches() {
+		// Clear WordPress cache
+		wp_cache_flush();
+
+		// Clear plugin cache
+		wp_cache_delete( 'plugins', 'plugins' );
+
+		// Clear theme cache
+		wp_cache_delete( 'themes' );
+
+		// Clear Elementor cache if exists
+		if ( class_exists( 'Elementor\Plugin' ) ) {
+			Elementor\Plugin::instance()->files_manager->clear_cache();
+		}
+
+		// Clear object cache if available
+		if ( wp_using_ext_object_cache() ) {
+			wp_cache_flush();
+		}
+
+		// Clear transients
+		$this->clear_transients();
+
+		// Clear rewrite rules
+		delete_option( 'rewrite_rules' );
+	}
+
+	/**
+	 * Clear all transients
+	 */
+	private function clear_transients() {
+		global $wpdb;
+
+		// Clear site transients
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_%'" );
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_site_transient_%'" );
+
+		// Clear expired transients
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_timeout_%'" );
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_site_transient_timeout_%'" );
 	}
 
 	/**
@@ -1026,17 +1590,19 @@ class Simple_WP_Backup_Restore {
 			return new WP_Error( 'read_error', 'Could not read SQL file' );
 		}
 
-		// Replace URLs if they differ
-		if ( isset( $package_data['site_url'] ) && $package_data['site_url'] !== get_site_url() ) {
-			$old_url = $package_data['site_url'];
-			$new_url = get_site_url();
-			$sql_content = str_replace( $old_url, $new_url, $sql_content );
+		// Get URLs for replacement
+		$old_site_url = isset( $package_data['site_url'] ) ? $package_data['site_url'] : '';
+		$old_home_url = isset( $package_data['home_url'] ) ? $package_data['home_url'] : '';
+		$new_site_url = get_site_url();
+		$new_home_url = get_home_url();
+
+		// Comprehensive URL replacement
+		if ( $old_site_url && $old_site_url !== $new_site_url ) {
+			$sql_content = $this->replace_urls( $sql_content, $old_site_url, $new_site_url );
 		}
 
-		if ( isset( $package_data['home_url'] ) && $package_data['home_url'] !== get_home_url() ) {
-			$old_url = $package_data['home_url'];
-			$new_url = get_home_url();
-			$sql_content = str_replace( $old_url, $new_url, $sql_content );
+		if ( $old_home_url && $old_home_url !== $new_home_url ) {
+			$sql_content = $this->replace_urls( $sql_content, $old_home_url, $new_home_url );
 		}
 
 		// Execute SQL queries
@@ -1060,6 +1626,40 @@ class Simple_WP_Backup_Restore {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Replace URLs in content with serialized data handling
+	 */
+	private function replace_urls( $content, $old_url, $new_url ) {
+		// Remove trailing slashes for comparison
+		$old_url = untrailingslashit( $old_url );
+		$new_url = untrailingslashit( $new_url );
+
+		// Don't replace if URLs are the same
+		if ( $old_url === $new_url ) {
+			return $content;
+		}
+
+		// Direct replacement
+		$content = str_replace( $old_url, $new_url, $content );
+
+		// Handle trailing slash variants
+		$content = str_replace( trailingslashit( $old_url ), trailingslashit( $new_url ), $content );
+
+		// Handle URL-encoded versions
+		$content = str_replace( urlencode( $old_url ), urlencode( $new_url ), $content );
+
+		// Handle raw URL-encoded versions
+		$content = str_replace( rawurlencode( $old_url ), rawurlencode( $new_url ), $content );
+
+		// Handle serialized data (basic approach)
+		// For serialized arrays/objects, we need to update string lengths
+		$pattern = '/s:(\d+):"' . preg_quote( $old_url, '/' ) . '"/';
+		$replacement = 's:' . strlen( $new_url ) . ':"' . $new_url . '"';
+		$content = preg_replace( $pattern, $replacement, $content );
+
+		return $content;
 	}
 
 	/**
