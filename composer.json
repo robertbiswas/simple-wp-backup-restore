@@ -1,0 +1,21 @@
+{
+	"name": "robertbiswas/simple-wp-backup-restore",
+	"description": "Simple WordPress backup and restore plugin",
+	"type": "wordpress-plugin",
+	"license": "GPL-2.0-or-later",
+	"autoload": {
+		"psr-4": {
+			"SimpleWPBackupRestore\\": "includes/"
+		}
+	},
+	"authors": [
+		{
+			"name": "Robert Biswas",
+			"email": "robert.khulna@gmail.com"
+		}
+	],
+	"minimum-stability": "stable",
+	"require": {
+		"php": ">=7.4"
+	}
+}
