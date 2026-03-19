@@ -154,14 +154,22 @@ class Admin {
 
 					<div class="card" style="max-width: 600px;">
 						<h2>Restore from Existing Backups</h2>
-						<p><strong>Warning:</strong> Restoring will overwrite your current database and files. Please create a backup before restoring.</p>
+						<p><strong>Important:</strong> This backup contains <strong>wp-content only</strong> (plugins, themes, uploads, database). WordPress core files are <strong>NOT</strong> included.</p>
 
-						<p style="margin: 10px 0 0;">
-							<label>
-								<input type="checkbox" id="swbr-deep-migration" value="1">
-								<strong>Deep URL migration (advanced)</strong> — updates URLs inside serialized objects too (slower, but more complete).
-							</label>
-						</p>
+						<p style="margin-top: 10px;"><strong>Before restoring:</strong></p>
+						<ul style="list-style: disc; margin-left: 20px;">
+							<li>Make sure WordPress is installed at the target location</li>
+							<li>Check the WordPress version in the backup info when restoring</li>
+							<li>Create a backup of your current site first</li>
+						</ul>
+
+						<p style="margin-top: 10px;"><strong>What will be restored:</strong></p>
+						<ul style="list-style: disc; margin-left: 20px;">
+							<li>All plugins</li>
+							<li>All themes</li>
+							<li>All media/uploads</li>
+							<li>Complete database (with URL replacement)</li>
+						</ul>
 
 						<table class="wp-list-table widefat fixed striped">
 							<thead>
@@ -378,15 +386,59 @@ class Admin {
 
 			// Restore backup with progress
 			$(document).on('click', '.swbr-restore-backup', function() {
-				if ( ! confirm('Are you sure you want to restore this backup? This will overwrite your current site!' ) ) {
-					return;
-				}
-
 				var btn = $(this);
 				var backup = btn.data('backup');
-				var deepMigration = $('#swbr-deep-migration').is(':checked') ? 1 : 0;
 
-				// Show progress modal
+				// First, get backup info to show version compatibility
+				$.ajax({
+					url: ajaxurl,
+					type: 'POST',
+					data: {
+						action: 'swbr_get_backup_info',
+						nonce: '<?php echo wp_create_nonce( 'swbr_backup_nonce' ); ?>',
+						backup: backup
+					},
+					success: function(response) {
+						if (response.success) {
+							var backupInfo = response.data.backup;
+							var currentInfo = response.data.current;
+
+							var message = 'Are you sure you want to restore this backup?\n\n' +
+								'Backup Details:\n' +
+								'  Name: ' + backupInfo.name + '\n' +
+								'  URL: ' + backupInfo.url + '\n' +
+								'  Date: ' + backupInfo.date + '\n' +
+								'  WordPress: ' + backupInfo.wp_version + '\n' +
+								'  PHP: ' + backupInfo.php_version + '\n' +
+								'  Plugins: ' + backupInfo.active_plugins + '\n' +
+								'  Theme: ' + backupInfo.active_theme + '\n\n' +
+								'Current Site:\n' +
+								'  WordPress: ' + currentInfo.wp_version + '\n' +
+								'  PHP: ' + currentInfo.php_version + '\n\n' +
+								'⚠️ IMPORTANT: Make sure WordPress ' + backupInfo.wp_version + ' is installed!\n' +
+								'This backup does NOT include WordPress core files.\n' +
+								'This will overwrite your current site!';
+
+							if ( ! confirm(message) ) {
+								return;
+							}
+
+							startRestore(backup);
+						} else {
+							alert('Error: ' + (response.data.message || 'Failed to get backup info'));
+						}
+					},
+					error: function() {
+						// Fallback to simple confirm if AJAX fails
+						if ( ! confirm('Are you sure you want to restore this backup? This will overwrite your current site!') ) {
+							return;
+						}
+						startRestore(backup);
+					}
+				});
+
+				function startRestore(backup) {
+					// Show progress modal
 				var progressModal = $('<div id="swbr-restore-progress" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 999999; display: flex; align-items: center; justify-content: center;">' +
 					'<div style="background: #fff; padding: 30px; border-radius: 4px; max-width: 500px; width: 90%;">' +
 					'<h2 style="margin-top: 0;">Restoring Backup</h2>' +
@@ -397,8 +449,6 @@ class Admin {
 					'<ul id="swbr-restore-steps" style="list-style: none; padding: 0; margin: 0;">' +
 					'<li style="padding: 5px 0;">✓ Validating backup file</li>' +
 					'<li style="padding: 5px 0; opacity: 0.5;">○ Extracting files</li>' +
-					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring WordPress core</li>' +
-					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring WordPress root files</li>' +
 					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring must-use plugins</li>' +
 					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring plugins</li>' +
 					'<li style="padding: 5px 0; opacity: 0.5;">○ Restoring themes</li>' +
@@ -410,20 +460,9 @@ class Admin {
 
 				$('body').append(progressModal);
 
-				// Restore steps - complete restore including all files
-				// Restore files first, database last.
+				// Restore steps - wp-content restore only (no WordPress core files)
 				// DB restore can invalidate current auth/nonce, so do it at the end.
-				var steps = [
-					'validate',
-					'extract',
-					'wp-core',
-					'wp-root',
-					'mu-plugins',
-					'plugins',
-					'themes',
-					'uploads',
-					'database'
-				];
+				var steps = ['validate', 'extract', 'mu-plugins', 'plugins', 'themes', 'uploads', 'database'];
 
 				var currentStep = 0;
 
@@ -435,8 +474,7 @@ class Admin {
 					data: {
 						action: 'swbr_restore_backup',
 						nonce: '<?php echo wp_create_nonce( 'swbr_backup_nonce' ); ?>',
-						backup: backup,
-						deep_migration: deepMigration
+						backup: backup
 					},
 					success: function(response) {
 						if (response.success) {
@@ -466,24 +504,14 @@ class Admin {
 
 				function executeRestoreStep() {
 					if (currentStep >= steps.length) {
-						// All steps complete - cleanup temp folders
-						$.ajax({
-							url: ajaxurl,
-							type: 'POST',
-							data: {
-								action: 'swbr_cleanup_temp',
-								nonce: '<?php echo wp_create_nonce( 'swbr_backup_nonce' ); ?>'
-							},
-							complete: function() {
-								setTimeout(function() {
-									progressModal.fadeOut(function() {
-										$(this).remove();
-										alert('Database restored successfully!\n\nTo restore media files (uploads), go to the Tools tab and use the "Restore Media Files" button.');
-										location.reload();
-									});
-								}, 1000);
-							}
-						});
+						// All steps complete - cleanup already handled by PHP
+						setTimeout(function() {
+							progressModal.fadeOut(function() {
+								$(this).remove();
+								alert('Restore completed successfully!\n\nAll files, database, and media have been restored.');
+								location.reload();
+							});
+						}, 1000);
 						return;
 					}
 
@@ -551,6 +579,9 @@ class Admin {
 						}
 					});
 				}
+				// Close startRestore function
+				}
+
 				// executeRestoreStep() will be called after initialization succeeds
 			});
 

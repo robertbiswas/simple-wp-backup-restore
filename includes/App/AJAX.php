@@ -75,6 +75,7 @@ class AJAX {
 		add_action( 'wp_ajax_swbr_upload_chunk', array( $this, 'ajax_upload_chunk' ) );
 		add_action( 'wp_ajax_swbr_finalize_upload', array( $this, 'ajax_finalize_upload' ) );
 		add_action( 'wp_ajax_swbr_cleanup_temp', array( $this, 'ajax_cleanup_temp' ) );
+		add_action( 'wp_ajax_swbr_get_backup_info', array( $this, 'ajax_get_backup_info' ) );
 	}
 
 	/**
@@ -94,7 +95,7 @@ class AJAX {
 	 * Get backup steps
 	 */
 	private function get_backup_steps() {
-		return array( 'database', 'wp-core', 'wp-root', 'mu-plugins', 'plugins', 'themes', 'uploads', 'package', 'zip' );
+		return array( 'database', 'mu-plugins', 'plugins', 'themes', 'uploads', 'package', 'zip' );
 	}
 
 	/**
@@ -233,14 +234,6 @@ class AJAX {
 				$state['_swbr_step_complete'] = (bool) $res['complete'];
 				break;
 
-			case 'wp-core':
-				// Large-site friendly mode: files are streamed directly into the ZIP during the "zip" step.
-				break;
-
-			case 'wp-root':
-				// Large-site friendly mode: root files are added directly to the ZIP during the "zip" step.
-				break;
-
 			case 'mu-plugins':
 				// Large-site friendly mode: streamed into ZIP during the "zip" step.
 				break;
@@ -348,24 +341,12 @@ class AJAX {
 				}
 			}
 
-			$wp_root_files = array( 'wp-config.php', 'index.php', 'xmlrpc.php', 'wp-login.php', 'wp-signup.php', 'wp-register.php', 'wp-trackback.php', 'license.txt', 'readme.html' );
-			foreach ( $wp_root_files as $file ) {
-				$source_file = ABSPATH . $file;
-				if ( is_file( $source_file ) && false === $zip->locateName( $file ) ) {
-					if ( $this->files->add_source_file_to_zip( $source_file, $zip, $file ) ) {
-						$zs['file_count']++;
-					}
-				}
-			}
-
 			$zs['initialized'] = true;
-			$zs['section'] = 'wp-admin';
+			$zs['section'] = 'mu-plugins';
 			$zs['last_rel'] = '';
 		}
 
 		$sections = array(
-			'wp-admin' => array( 'src' => ABSPATH . 'wp-admin', 'prefix' => 'wp-admin' ),
-			'wp-includes' => array( 'src' => ABSPATH . 'wp-includes', 'prefix' => 'wp-includes' ),
 			'mu-plugins' => array( 'src' => defined( 'WPMU_PLUGIN_DIR' ) ? WPMU_PLUGIN_DIR : '', 'prefix' => 'mu-plugins' ),
 			'plugins' => array( 'src' => WP_PLUGIN_DIR, 'prefix' => 'plugins' ),
 			'themes' => array( 'src' => get_theme_root(), 'prefix' => 'themes' ),
@@ -505,13 +486,12 @@ class AJAX {
 		}
 
 		$backup = isset( $_POST['backup'] ) ? sanitize_file_name( $_POST['backup'] ) : '';
-		$deep_migration = ! empty( $_POST['deep_migration'] ) ? 1 : 0;
 
 		if ( empty( $backup ) ) {
 			wp_send_json_error( 'Invalid backup file' );
 		}
 
-		$result = $this->restore_backup( $backup, $deep_migration );
+		$result = $this->restore_backup( $backup );
 
 		if ( is_wp_error( $result ) ) {
 			wp_send_json_error( $result->get_error_message() );
@@ -562,6 +542,21 @@ class AJAX {
 		}
 
 		error_log( "SWBR: Step {$step} completed successfully" );
+
+		// If this is the database step (last step), cleanup temp folder and transient
+		if ( $step === 'database' ) {
+			$transient_key = 'swbr_restore_state_' . md5( $backup );
+			$restore_state = get_transient( $transient_key );
+
+			if ( $restore_state && isset( $restore_state['temp_dir'] ) && is_dir( $restore_state['temp_dir'] ) ) {
+				if ( $this->cleaner ) {
+					$this->cleaner->cleanup_temp_dir( $restore_state['temp_dir'] );
+				}
+			}
+
+			delete_transient( $transient_key );
+			error_log( "SWBR: Restore completed - cleaned up temp folder and transient" );
+		}
 
 		$message = isset( $result['message'] ) ? $result['message'] : 'Step completed';
 		wp_send_json_success( array( 'message' => $message, 'step' => $step ) );
@@ -647,38 +642,6 @@ class AJAX {
 
 				return array( 'message' => 'Files extracted successfully' );
 
-			case 'wp-core':
-				// Restore WordPress core (wp-admin, wp-includes)
-				$wp_admin_source = $actual_temp_dir . 'wp-admin/';
-				$wp_includes_source = $actual_temp_dir . 'wp-includes/';
-
-				if ( is_dir( $wp_admin_source ) ) {
-					$this->files->restore_directory( $wp_admin_source, ABSPATH . 'wp-admin/' );
-				}
-				if ( is_dir( $wp_includes_source ) ) {
-					$this->files->restore_directory( $wp_includes_source, ABSPATH . 'wp-includes/' );
-				}
-
-				return array( 'message' => 'WordPress core files restored (non-destructive overwrite)' );
-
-			case 'wp-root':
-				// Restore WordPress root files (wp-config.php, index.php, etc.)
-				$wp_root_files = array( 'wp-config.php', 'index.php', 'xmlrpc.php', 'wp-login.php', 'wp-signup.php', 'wp-register.php', 'wp-trackback.php', 'license.txt', 'readme.html' );
-
-				foreach ( $wp_root_files as $file ) {
-					$source_file = $actual_temp_dir . $file;
-					if ( file_exists( $source_file ) ) {
-						$dest_file = ABSPATH . $file;
-						$dest_dir = dirname( $dest_file );
-						if ( ! is_dir( $dest_dir ) ) {
-							wp_mkdir_p( $dest_dir );
-						}
-						copy( $source_file, $dest_file );
-					}
-				}
-
-				return array( 'message' => 'WordPress root files restored' );
-
 			case 'mu-plugins':
 				// Restore must-use plugins
 				$muplugins_source = $actual_temp_dir . 'mu-plugins/';
@@ -694,7 +657,9 @@ class AJAX {
 				$plugins_source = $actual_temp_dir . 'plugins/';
 
 				if ( is_dir( $plugins_source ) ) {
-					$this->files->restore_directory( $plugins_source, WP_PLUGIN_DIR . '/' );
+					// Never overwrite this plugin during restore; otherwise we can replace ourselves
+					// with an older version from the backup mid-process.
+					$this->files->restore_directory( $plugins_source, WP_PLUGIN_DIR . '/', array( 'simple-wp-backup-restore' ) );
 				}
 
 				return array( 'message' => 'Plugins restored (non-destructive overwrite)' );
@@ -782,15 +747,8 @@ class AJAX {
 				if ( $old_url && rtrim( $old_url, '/' ) !== rtrim( $new_url, '/' ) ) {
 					// Serialization-safe migration pass, similar in spirit to mature migrators.
 					if ( $this->migration ) {
-						$deep = 0;
-						$transient_key = 'swbr_restore_state_' . md5( $backup );
-						$restore_state = get_transient( $transient_key );
-						if ( $restore_state && ! empty( $restore_state['deep_migration'] ) ) {
-							$deep = 1;
-						}
-
 						$summary = $this->migration->migrate_urls( $old_url, $new_url, array(
-							'deep_serialized' => (bool) $deep,
+							'deep_serialized' => true, // Always use serialization-safe migration
 						) );
 						error_log( 'SWBR: Migration updated rows=' . ( $summary['updated_rows'] ?? 0 ) . ', cells=' . ( $summary['updated_cells'] ?? 0 ) );
 					}
@@ -905,7 +863,7 @@ class AJAX {
 	/**
 	 * Restore backup
 	 */
-	private function restore_backup( $backup_filename, $deep_migration = 0 ) {
+	private function restore_backup( $backup_filename ) {
 		$backup_file = $this->backup_dir . $backup_filename;
 
 		if ( ! file_exists( $backup_file ) ) {
@@ -923,7 +881,6 @@ class AJAX {
 		$restore_state = array(
 			'temp_dir' => $temp_dir,
 			'backup_file' => $backup_filename,
-			'deep_migration' => (int) $deep_migration,
 		);
 
 		$transient_key = 'swbr_restore_state_' . md5( $backup_filename );
@@ -1108,6 +1065,74 @@ class AJAX {
 		$this->cleaner->cleanup_chunks( $file_id );
 
 		wp_send_json_success( 'Backup uploaded successfully' );
+	}
+
+	/**
+	 * Get backup info AJAX handler
+	 */
+	public function ajax_get_backup_info() {
+		check_ajax_referer( 'swbr_backup_nonce', 'nonce', true );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( 'Permission denied' );
+		}
+
+		$backup = isset( $_POST['backup'] ) ? sanitize_file_name( $_POST['backup'] ) : '';
+
+		if ( empty( $backup ) ) {
+			wp_send_json_error( 'Invalid backup file' );
+		}
+
+		$backup_file = $this->backup_dir . $backup;
+
+		if ( ! file_exists( $backup_file ) ) {
+			wp_send_json_error( 'Backup file not found' );
+		}
+
+		// Open ZIP file
+		$zip = new \ZipArchive();
+		if ( $zip->open( $backup_file ) !== true ) {
+			wp_send_json_error( 'Failed to open backup file' );
+		}
+
+		// Read package.json
+		$package_index = $zip->locateName( 'package.json' );
+		if ( $package_index === false ) {
+			$zip->close();
+			wp_send_json_error( 'Package info not found in backup' );
+		}
+
+		$package_content = $zip->getFromIndex( $package_index );
+		$zip->close();
+
+		$package_data = json_decode( $package_content, true );
+
+		if ( ! $package_data ) {
+			wp_send_json_error( 'Invalid package data' );
+		}
+
+		// Get current WordPress version
+		$current_wp_version = get_bloginfo( 'version' );
+		$current_php_version = phpversion();
+
+		$backup_wp_version = isset( $package_data['wordpress_version'] ) ? $package_data['wordpress_version'] : 'Unknown';
+		$backup_php_version = isset( $package_data['php_version'] ) ? $package_data['php_version'] : 'Unknown';
+
+		wp_send_json_success( array(
+			'backup' => array(
+				'name' => isset( $package_data['site_name'] ) ? $package_data['site_name'] : 'Unknown',
+				'url' => isset( $package_data['site_url'] ) ? $package_data['site_url'] : 'Unknown',
+				'date' => isset( $package_data['date'] ) ? $package_data['date'] : 'Unknown',
+				'wp_version' => $backup_wp_version,
+				'php_version' => $backup_php_version,
+				'active_plugins' => isset( $package_data['active_plugins'] ) ? count( $package_data['active_plugins'] ) : 0,
+				'active_theme' => isset( $package_data['active_theme'] ) ? $package_data['active_theme'] : 'Unknown',
+			),
+			'current' => array(
+				'wp_version' => $current_wp_version,
+				'php_version' => $current_php_version,
+			),
+		) );
 	}
 
 	/**

@@ -111,11 +111,6 @@ class Cleaner {
 						$this->cleanup_temp_dir( $fileinfo->getPathname() );
 						$restore_dirs_cleaned++;
 					}
-					// Check if it's a temp-files-restore folder
-					elseif ( strpos( $dirname, 'temp-files-restore-' ) === 0 ) {
-						$this->cleanup_temp_dir( $fileinfo->getPathname() );
-						$restore_dirs_cleaned++;
-					}
 					// Check if it's a swbr-chunks folder
 					elseif ( $dirname === 'swbr-chunks' ) {
 						$this->cleanup_temp_dir( $fileinfo->getPathname() );

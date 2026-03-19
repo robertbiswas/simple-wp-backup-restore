@@ -3,7 +3,7 @@
 Plugin Name: Simple WP Backup and Restore
 Plugin URI: https://robertbiswas.com/simple-wp-backup-restore
 Description: Simple WordPress backup and restore plugin. Export database and files, then restore them when needed.
-Version: 1.3.2
+Version: 1.4.0
 Requires at least: 6.0.0
 Requires PHP: 7.4
 Author: Robert Biswas

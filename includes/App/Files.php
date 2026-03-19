@@ -61,12 +61,17 @@ class Files {
 	 * @param string $source_dir Source directory path
 	 * @param string $dest_dir Destination directory path
 	 */
-	public function restore_directory( $source_dir, $dest_dir ) {
+	public function restore_directory( $source_dir, $dest_dir, $exclude_top_level = array() ) {
 		if ( ! is_dir( $source_dir ) ) {
 			return;
 		}
 
 		wp_mkdir_p( $dest_dir );
+
+		$exclude_top_level = array_map( 'strval', (array) $exclude_top_level );
+		$exclude_top_level = array_values( array_filter( array_map( function( $s ) {
+			return trim( $s, "/\\ \t\n\r\0\x0B" );
+		}, $exclude_top_level ) ) );
 
 		$iterator = new \RecursiveIteratorIterator(
 			new \RecursiveDirectoryIterator( $source_dir, \RecursiveDirectoryIterator::SKIP_DOTS ),
@@ -77,7 +82,17 @@ class Files {
 		$batch_size = 50;
 
 		foreach ( $iterator as $item ) {
-			$dest_path = $dest_dir . '/' . $iterator->getSubPathName();
+			$sub_path = str_replace( '\\', '/', $iterator->getSubPathName() );
+			$top = $sub_path;
+			if ( false !== strpos( $top, '/' ) ) {
+				$top = substr( $top, 0, strpos( $top, '/' ) );
+			}
+
+			if ( $top !== '' && ! empty( $exclude_top_level ) && in_array( $top, $exclude_top_level, true ) ) {
+				continue;
+			}
+
+			$dest_path = $dest_dir . '/' . $sub_path;
 
 			if ( $item->isDir() ) {
 				wp_mkdir_p( $dest_path );
